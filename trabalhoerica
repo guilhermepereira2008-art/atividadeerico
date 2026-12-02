@@ -1,0 +1,548 @@
+const STORAGE_KEY = 'financontrol_transactions_v1';
+
+// Dados iniciais de exemplo caso o localStorage esteja vazio
+const DEFAULT_TRANSACTIONS = [
+  {
+    id: 'tx-1',
+    description: 'Salário Mensal',
+    amount: 5400.00,
+    type: 'income',
+    category: 'Salário',
+    date: getRelativeDate(-5)
+  },
+  {
+    id: 'tx-2',
+    description: 'Aluguel do Apartamento',
+    amount: 1650.00,
+    type: 'expense',
+    category: 'Moradia',
+    date: getRelativeDate(-4)
+  },
+  {
+    id: 'tx-3',
+    description: 'Supermercado Semanal',
+    amount: 485.90,
+    type: 'expense',
+    category: 'Alimentação',
+    date: getRelativeDate(-3)
+  },
+  {
+    id: 'tx-4',
+    description: 'Freelance Design UI',
+    amount: 950.00,
+    type: 'income',
+    category: 'Freelance',
+    date: getRelativeDate(-2)
+  },
+  {
+    id: 'tx-5',
+    description: 'Combustível e Estacionamento',
+    amount: 210.50,
+    type: 'expense',
+    category: 'Transporte',
+    date: getRelativeDate(-1)
+  },
+  {
+    id: 'tx-6',
+    description: 'Curso Online & Livros',
+    amount: 189.00,
+    type: 'expense',
+    category: 'Educação',
+    date: getRelativeDate(0)
+  }
+];
+
+// Metadados visuais por categoria
+const CATEGORY_META = {
+  'Salário':       { icon: 'fa-briefcase', color: '#10b981', bg: 'bg-emerald-50 text-emerald-600' },
+  'Freelance':     { icon: 'fa-laptop-code', color: '#0d9488', bg: 'bg-teal-50 text-teal-600' },
+  'Investimentos': { icon: 'fa-chart-line', color: '#eab308', bg: 'bg-yellow-50 text-yellow-600' },
+  'Alimentação':   { icon: 'fa-utensils', color: '#f97316', bg: 'bg-orange-50 text-orange-600' },
+  'Moradia':       { icon: 'fa-house', color: '#ea580c', bg: 'bg-amber-50 text-amber-700' },
+  'Transporte':    { icon: 'fa-car', color: '#f59e0b', bg: 'bg-amber-50 text-amber-600' },
+  'Lazer':         { icon: 'fa-gamepad', color: '#fb7185', bg: 'bg-rose-50 text-rose-600' },
+  'Saúde':         { icon: 'fa-heart-pulse', color: '#ef4444', bg: 'bg-red-50 text-red-600' },
+  'Educação':      { icon: 'fa-graduation-cap', color: '#d97706', bg: 'bg-orange-50 text-amber-700' },
+  'Outros':        { icon: 'fa-box-open', color: '#78716c', bg: 'bg-stone-100 text-stone-600' }
+};
+
+// Estado global
+let state = {
+  transactions: [],
+  filterType: 'all',
+  filterCategory: 'all',
+  searchQuery: '',
+  chartMode: 'category',
+  pendingDeleteId: null
+};
+
+let financeChart = null;
+
+function getRelativeDate(daysOffset = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + daysOffset);
+  return date.toISOString().split('T')[0];
+}
+
+function formatCurrency(value) {
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL'
+  }).format(value);
+}
+
+function formatDateBR(dateStr) {
+  if (!dateStr) return '';
+  const [year, month, day] = dateStr.split('-');
+  return `${day}/${month}/${year}`;
+}
+
+function escapeHTML(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+function loadTransactions() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      state.transactions = [...DEFAULT_TRANSACTIONS];
+      saveTransactions();
+    } else {
+      const parsed = JSON.parse(raw);
+      state.transactions = Array.isArray(parsed) ? parsed : [...DEFAULT_TRANSACTIONS];
+    }
+  } catch (err) {
+    console.error('Erro ao ler localStorage:', err);
+    state.transactions = [...DEFAULT_TRANSACTIONS];
+  }
+}
+
+function saveTransactions() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.transactions));
+  } catch (err) {
+    console.error('Erro ao salvar no localStorage:', err);
+    showToast('Não foi possível salvar no armazenamento local.', 'error');
+  }
+}
+
+function showToast(message, variant = 'success') {
+  const container = document.getElementById('toast-container');
+  const toast = document.createElement('div');
+  const isSuccess = variant === 'success';
+
+  toast.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium transition-all duration-300 transform translate-y-2 opacity-0 ${
+    isSuccess
+      ? 'bg-stone-900 text-white border-orange-500/40'
+      : 'bg-rose-600 text-white border-rose-500'
+  }`;
+
+  toast.innerHTML = `
+    <i class="fa-solid ${isSuccess ? 'fa-circle-check text-orange-400' : 'fa-circle-exclamation text-white'}"></i>
+    <span>${escapeHTML(message)}</span>
+  `;
+
+  container.appendChild(toast);
+
+  requestAnimationFrame(() => {
+    toast.classList.remove('translate-y-2', 'opacity-0');
+  });
+
+  setTimeout(() => {
+    toast.classList.add('opacity-0', 'translate-y-2');
+    setTimeout(() => toast.remove(), 300);
+  }, 3000);
+}
+
+function updateDashboard() {
+  let totalIncome = 0;
+  let totalExpense = 0;
+  let incomeCount = 0;
+  let expenseCount = 0;
+
+  state.transactions.forEach(tx => {
+    const val = Number(tx.amount) || 0;
+    if (tx.type === 'income') {
+      totalIncome += val;
+      incomeCount++;
+    } else {
+      totalExpense += val;
+      expenseCount++;
+    }
+  });
+
+  const balance = totalIncome - totalExpense;
+  const balanceCard = document.getElementById('balance-card');
+  const balanceEl = document.getElementById('total-balance');
+  const statusEl = document.getElementById('balance-status');
+
+  balanceEl.textContent = formatCurrency(balance);
+  document.getElementById('total-income').textContent = formatCurrency(totalIncome);
+  document.getElementById('total-expense').textContent = formatCurrency(totalExpense);
+  document.getElementById('income-count').textContent = incomeCount;
+  document.getElementById('expense-count').textContent = expenseCount;
+
+  if (balance < 0) {
+    balanceCard.classList.remove('from-orange-500', 'via-orange-600', 'to-amber-600', 'shadow-orange-500/20');
+    balanceCard.classList.add('from-rose-600', 'via-red-600', 'to-rose-700', 'shadow-rose-600/25');
+    statusEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-200 animate-pulse"></span> Atenção: saldo negativo`;
+  } else {
+    balanceCard.classList.remove('from-rose-600', 'via-red-600', 'to-rose-700', 'shadow-rose-600/25');
+    balanceCard.classList.add('from-orange-500', 'via-orange-600', 'to-amber-600', 'shadow-orange-500/20');
+    statusEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-white"></span> Saldo positivo e saudável`;
+  }
+}
+
+function getFilteredTransactions() {
+  return state.transactions
+    .filter(tx => {
+      const matchesType = state.filterType === 'all' || tx.type === state.filterType;
+      const matchesCat = state.filterCategory === 'all' || tx.category === state.filterCategory;
+      const matchesSearch = tx.description.toLowerCase().includes(state.searchQuery.toLowerCase().trim());
+      return matchesType && matchesCat && matchesSearch;
+    })
+    .sort((a, b) => new Date(b.date) - new Date(a.date));
+}
+
+function renderTransactionsList() {
+  const listEl = document.getElementById('transactions-list');
+  const emptyEl = document.getElementById('empty-state');
+  const summaryEl = document.getElementById('filtered-summary');
+
+  const filtered = getFilteredTransactions();
+  summaryEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'transação encontrada' : 'transações encontradas'}`;
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '';
+    emptyEl.classList.remove('hidden');
+    return;
+  }
+
+  emptyEl.classList.add('hidden');
+
+  listEl.innerHTML = filtered.map(tx => {
+    const isIncome = tx.type === 'income';
+    const meta = CATEGORY_META[tx.category] || CATEGORY_META['Outros'];
+    const sign = isIncome ? '+' : '-';
+    const amountColor = isIncome ? 'text-emerald-600' : 'text-rose-600';
+
+    return `
+      <div class="animate-item py-3.5 px-2 flex items-center justify-between gap-3 hover:bg-orange-50/50 rounded-xl transition group">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div class="w-10 h-10 rounded-xl ${meta.bg} flex items-center justify-center shrink-0">
+            <i class="fa-solid ${meta.icon}"></i>
+          </div>
+          <div class="min-w-0">
+            <p class="text-sm font-semibold text-stone-900 truncate">${escapeHTML(tx.description)}</p>
+            <div class="flex items-center gap-2 text-xs text-stone-500 mt-0.5">
+              <span class="font-medium text-stone-600">${escapeHTML(tx.category)}</span>
+              <span>•</span>
+              <span>${formatDateBR(tx.date)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <span class="text-sm sm:text-base font-bold ${amountColor}">
+            ${sign} ${formatCurrency(tx.amount)}
+          </span>
+          <button
+            type="button"
+            onclick="requestDeleteTransaction('${tx.id}')"
+            title="Excluir transação"
+            aria-label="Excluir ${escapeHTML(tx.description)}"
+            class="w-8 h-8 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition sm:opacity-60 group-hover:opacity-100"
+          >
+            <i class="fa-solid fa-trash-can text-xs"></i>
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function updateChart() {
+  const canvas = document.getElementById('finance-chart');
+  const emptyEl = document.getElementById('chart-empty');
+  const ctx = canvas.getContext('2d');
+
+  if (financeChart) {
+    financeChart.destroy();
+    financeChart = null;
+  }
+
+  if (state.chartMode === 'category') {
+    const expenses = state.transactions.filter(t => t.type === 'expense');
+    if (expenses.length === 0) {
+      canvas.classList.add('hidden');
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+
+    canvas.classList.remove('hidden');
+    emptyEl.classList.add('hidden');
+
+    const totalsByCat = {};
+    expenses.forEach(tx => {
+      totalsByCat[tx.category] = (totalsByCat[tx.category] || 0) + Number(tx.amount);
+    });
+
+    const labels = Object.keys(totalsByCat);
+    const data = Object.values(totalsByCat);
+    const colors = labels.map(cat => (CATEGORY_META[cat]?.color || '#f97316'));
+
+    financeChart = new Chart(ctx, {
+      type: 'doughnut',
+      data: {
+        labels,
+        datasets: [{
+          data,
+          backgroundColor: colors,
+          borderWidth: 2,
+          borderColor: '#ffffff',
+          hoverOffset: 6
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '65%',
+        plugins: {
+          legend: {
+            position: 'right',
+            labels: {
+              usePointStyle: true,
+              pointStyle: 'circle',
+              font: { family: 'Inter', size: 11 }
+            }
+          },
+          tooltip: {
+            callbacks: {
+              label: (context) => ` ${context.label}: ${formatCurrency(context.parsed)}`
+            }
+          }
+        }
+      }
+    });
+  } else {
+    if (state.transactions.length === 0) {
+      canvas.classList.add('hidden');
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+
+    canvas.classList.remove('hidden');
+    emptyEl.classList.add('hidden');
+
+    const income = state.transactions.filter(t => t.type === 'income').reduce((sum, t) => sum + Number(t.amount), 0);
+    const expense = state.transactions.filter(t => t.type === 'expense').reduce((sum, t) => sum + Number(t.amount), 0);
+
+    financeChart = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: ['Receitas', 'Despesas'],
+        datasets: [{
+          label: 'Total (R$)',
+          data: [income, expense],
+          backgroundColor: ['#10b981', '#f97316'],
+          borderRadius: 10,
+          barThickness: 48
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (context) => ` ${formatCurrency(context.parsed.y)}`
+            }
+          }
+        },
+        scales: {
+          y: {
+            beginAtZero: true,
+            grid: { color: '#ffedd5' },
+            ticks: {
+              callback: (val) => 'R$ ' + val.toLocaleString('pt-BR')
+            }
+          },
+          x: {
+            grid: { display: false }
+          }
+        }
+      }
+    });
+  }
+}
+
+function renderAll() {
+  updateDashboard();
+  renderTransactionsList();
+  updateChart();
+}
+
+// Exclusão com Modal
+window.requestDeleteTransaction = function(id) {
+  state.pendingDeleteId = id;
+  const modal = document.getElementById('confirm-modal');
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+};
+
+function closeConfirmModal() {
+  state.pendingDeleteId = null;
+  const modal = document.getElementById('confirm-modal');
+  modal.classList.add('hidden');
+  modal.classList.remove('flex');
+}
+
+function exportToCSV() {
+  if (state.transactions.length === 0) {
+    showToast('Não há transações para exportar.', 'error');
+    return;
+  }
+
+  const headers = ['ID', 'Data', 'Tipo', 'Categoria', 'Descricao', 'Valor'];
+  const rows = state.transactions.map(tx => [
+    tx.id,
+    formatDateBR(tx.date),
+    tx.type === 'income' ? 'Receita' : 'Despesa',
+    tx.category,
+    `"${tx.description.replace(/"/g, '""')}"`,
+    tx.amount.toFixed(2).replace('.', ',')
+  ]);
+
+  const csvContent = '\uFEFF' + [headers.join(';'), ...rows.map(r => r.join(';'))].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `financontrol-extrato-${getRelativeDate(0)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast('Extrato CSV exportado com sucesso!');
+}
+
+// Inicialização e Eventos
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('current-year').textContent = new Date().getFullYear();
+  document.getElementById('date').value = getRelativeDate(0);
+
+  loadTransactions();
+  renderAll();
+
+  // Envio do formulário
+  document.getElementById('transaction-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+
+    const type = document.querySelector('input[name="type"]:checked').value;
+    const description = document.getElementById('description').value.trim();
+    const amount = parseFloat(document.getElementById('amount').value);
+    const date = document.getElementById('date').value;
+    const category = document.getElementById('category').value;
+
+    if (!description) {
+      showToast('Informe uma descrição para a transação.', 'error');
+      return;
+    }
+    if (isNaN(amount) || amount <= 0) {
+      showToast('Informe um valor válido maior que zero.', 'error');
+      return;
+    }
+    if (!date) {
+      showToast('Selecione uma data válida.', 'error');
+      return;
+    }
+
+    const newTx = {
+      id: 'tx-' + Date.now(),
+      description,
+      amount,
+      type,
+      category,
+      date
+    };
+
+    state.transactions.unshift(newTx);
+    saveTransactions();
+    renderAll();
+
+    document.getElementById('description').value = '';
+    document.getElementById('amount').value = '';
+    showToast(`${type === 'income' ? 'Receita' : 'Despesa'} adicionada!`);
+  });
+
+  // Filtros de Tipo
+  document.querySelectorAll('.filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.filter-btn').forEach(b => {
+        b.classList.remove('bg-orange-500', 'text-white', 'shadow-xs');
+        b.classList.add('text-stone-600');
+      });
+      btn.classList.add('bg-orange-500', 'text-white', 'shadow-xs');
+      btn.classList.remove('text-stone-600');
+
+      state.filterType = btn.dataset.filter;
+      renderTransactionsList();
+    });
+  });
+
+  // Busca e Categoria
+  document.getElementById('search-input').addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    renderTransactionsList();
+  });
+
+  document.getElementById('filter-category').addEventListener('change', (e) => {
+    state.filterCategory = e.target.value;
+    renderTransactionsList();
+  });
+
+  // Alternar modo do gráfico
+  const btnCat = document.getElementById('chart-mode-category');
+  const btnComp = document.getElementById('chart-mode-compare');
+
+  btnCat.addEventListener('click', () => {
+    state.chartMode = 'category';
+    btnCat.classList.add('bg-orange-500', 'text-white', 'shadow-xs');
+    btnCat.classList.remove('text-stone-600');
+    btnComp.classList.remove('bg-orange-500', 'text-white', 'shadow-xs');
+    btnComp.classList.add('text-stone-600');
+    updateChart();
+  });
+
+  btnComp.addEventListener('click', () => {
+    state.chartMode = 'compare';
+    btnComp.classList.add('bg-orange-500', 'text-white', 'shadow-xs');
+    btnComp.classList.remove('text-stone-600');
+    btnCat.classList.remove('bg-orange-500', 'text-white', 'shadow-xs');
+    btnCat.classList.add('text-stone-600');
+    updateChart();
+  });
+
+  // Modal de exclusão
+  document.getElementById('modal-cancel').addEventListener('click', closeConfirmModal);
+  document.getElementById('modal-confirm').addEventListener('click', () => {
+    if (state.pendingDeleteId) {
+      state.transactions = state.transactions.filter(t => t.id !== state.pendingDeleteId);
+      saveTransactions();
+      renderAll();
+      showToast('Transação excluída com sucesso.');
+    }
+    closeConfirmModal();
+  });
+
+  // Exportar CSV e Resetar Exemplos
+  document.getElementById('btn-export-csv').addEventListener('click', exportToCSV);
+  document.getElementById('btn-reset-demo').addEventListener('click', () => {
+    state.transactions = [...DEFAULT_TRANSACTIONS];
+    saveTransactions();
+    renderAll();
+    showToast('Dados de exemplo restaurados!');
+  });
+});
